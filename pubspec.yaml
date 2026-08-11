@@ -1,4 +1,4 @@
-name: cookbook_app
+name: Kadukuvara
 description: Your personal recipe cookbook app
 
 publish_to: 'none'
@@ -10,11 +10,30 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  image_picker: ^1.1.2
+  http: ^1.2.1
+  shared_preferences: ^2.3.2
+  url_launcher: ^6.3.1
+  share_plus: ^10.1.2
+  file_picker: ^8.1.6
+  path_provider: ^2.1.5
+
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^3.0.0
+  flutter_launcher_icons: ^0.13.1
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/icon.png
+    - assets/welcome_screen.png
+    - assets/bowl_img.png
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/app_icon.png"
+  min_sdk_android: 21
