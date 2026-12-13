@@ -46,3 +46,4 @@ app.*.map.json
 lib/config/api_keys.dart
 android/build/
 hs_err_pid*.log
+.codex/

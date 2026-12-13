@@ -774,23 +774,25 @@ Future<void> _importRecipes() async {
 
   Widget _buildRecipeList() {
     final recipes = _filtered;
-    if (recipes.isEmpty) {
+        if (recipes.isEmpty) {
       return Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('🍽️', style: TextStyle(fontSize: 48)),
-          const SizedBox(height: 12),
-          Text(
-            _recipes.isEmpty
-                ? 'No recipes yet\nTap + to add your first one!'
-                : 'No recipes found',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-                fontSize: 16,
-                fontFamily: 'Georgia',
-                color: Color(0xFF9E8E7A),
-                height: 1.6),
-          ),
-        ]),
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('🍽️', style: TextStyle(fontSize: 48)),
+            const SizedBox(height: 12),
+            Text(
+              _recipes.isEmpty
+                  ? 'No recipes yet\nTap + to add your first one!'
+                  : 'No recipes found',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                  fontSize: 16,
+                  fontFamily: 'Georgia',
+                  color: Color(0xFF9E8E7A),
+                  height: 1.6),
+            ),
+          ]),
+        ),
       );
     }
     return ListView.separated(
