@@ -1,11 +1,21 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
 import 'recipe_detail_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/api_keys.dart';
+
+/// A picked image: its path (used on mobile) and its bytes (used everywhere,
+/// including web where there is no real file path).
+class _Pic {
+  final String path;
+  final Uint8List bytes;
+  const _Pic(this.path, this.bytes);
+}
 
 class AddRecipeScreen extends StatefulWidget {
   const AddRecipeScreen({super.key});
@@ -15,7 +25,15 @@ class AddRecipeScreen extends StatefulWidget {
 }
 
 class _AddRecipeScreenState extends State<AddRecipeScreen> {
-  final List<File> _images = [];
+  // Groq's current vision model accepts at most 3 images per request.
+  static const _maxImages = 3;
+
+  // Web only: set at build time with
+  //   --dart-define=WORKER_URL=https://... --dart-define=APP_PASSCODE=...
+  static const _workerUrl = String.fromEnvironment('WORKER_URL');
+  static const _passcode = String.fromEnvironment('APP_PASSCODE');
+
+  final List<_Pic> _images = [];
   final _urlCtrl = TextEditingController();
   bool _loading = false;
   String _status = '';
@@ -32,11 +50,19 @@ class _AddRecipeScreenState extends State<AddRecipeScreen> {
   // ── Image picking ─────────────────────────────────────────────────
 
   Future<void> _pickImage(ImageSource source) async {
+    if (_images.length >= _maxImages) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('You can add up to 3 pages per recipe.')),
+      );
+      return;
+    }
     final picked = await _picker.pickImage(
         source: source, imageQuality: 60, maxWidth: 1024);
     if (picked == null) return;
+    final bytes = await picked.readAsBytes();
+    if (!mounted) return;
     setState(() {
-      _images.add(File(picked.path));
+      _images.add(_Pic(picked.path, bytes));
       _status = '';
     });
   }
@@ -75,10 +101,14 @@ class _AddRecipeScreenState extends State<AddRecipeScreen> {
     try {
       Map<String, dynamic> recipe;
 
-      if (_urlCtrl.text.trim().isNotEmpty && _images.isEmpty) {
+      // Same rule as before: images win if any were added, otherwise use the URL.
+      final useUrl = _urlCtrl.text.trim().isNotEmpty && _images.isEmpty;
+
+      if (kIsWeb) {
+        // Website: keys must never be in the page, so go through the Worker.
+        recipe = await _extractViaWorker(useUrl: useUrl);
+      } else if (useUrl) {
         recipe = await _extractFromUrl(_urlCtrl.text.trim());
-      } else if (_images.isNotEmpty && _urlCtrl.text.trim().isEmpty) {
-        recipe = await _extractFromImages();
       } else {
         recipe = await _extractFromImages();
       }
@@ -98,7 +128,10 @@ class _AddRecipeScreenState extends State<AddRecipeScreen> {
                     ))
                 .toList(),
             steps: (recipe['steps'] as List).cast<String>(),
-            image: _images.isNotEmpty ? _images.first : null,
+            // dart:io File only exists on mobile; the web build shows no photo.
+            image: (!kIsWeb && _images.isNotEmpty)
+                ? File(_images.first.path)
+                : null,
             fromExtraction: false,
           ),
         ),
@@ -111,16 +144,57 @@ class _AddRecipeScreenState extends State<AddRecipeScreen> {
     }
   }
 
+  // ── Web path: everything goes through the Cloudflare Worker ───────
+
+  Future<Map<String, dynamic>> _extractViaWorker({required bool useUrl}) async {
+    if (_workerUrl.isEmpty) {
+      throw Exception('This web build has no WORKER_URL configured.');
+    }
+
+    setState(() => _status =
+        useUrl ? 'Reading the link...' : 'Reading your photos...');
+
+    final response = await http.post(
+      Uri.parse('$_workerUrl/${useUrl ? 'url' : 'image'}'),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-App-Passcode': _passcode,
+      },
+      body: jsonEncode(
+        useUrl
+            ? {'url': _urlCtrl.text.trim()}
+            : {'images': _imageDataUrls()},
+      ),
+    );
+
+    if (response.statusCode != 200) {
+      String message = 'Server error ${response.statusCode}';
+      try {
+        final data = jsonDecode(response.body);
+        if (data is Map && data['error'] is String) {
+          message = data['error'] as String;
+        }
+      } catch (_) {}
+      throw Exception(message);
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  List<String> _imageDataUrls() => _images
+      .map((p) => 'data:image/jpeg;base64,${base64Encode(p.bytes)}')
+      .toList();
+
+  // ── Mobile path: calls Groq and Supadata directly (unchanged) ─────
+
   Future<Map<String, dynamic>> _extractFromImages() async {
     final imageParts = <Map<String, dynamic>>[];
     for (int i = 0; i < _images.length; i++) {
       setState(() =>
           _status = 'Reading image ${i + 1} of ${_images.length}...');
-      final bytes = await _images[i].readAsBytes();
       imageParts.add({
         'type': 'image_url',
         'image_url': {
-          'url': 'data:image/jpeg;base64,${base64Encode(bytes)}'
+          'url': 'data:image/jpeg;base64,${base64Encode(_images[i].bytes)}'
         },
       });
     }
@@ -217,11 +291,13 @@ Rules: combine all content into one recipe, use "to taste" if qty missing, ignor
         'Authorization': 'Bearer ${ApiKeys.groqKey}',
       },
       body: jsonEncode({
-        'model': 'meta-llama/llama-4-scout-17b-16e-instruct',
+        // Llama 4 Scout was shut down by Groq on 17 Jul 2026.
+        'model': 'qwen/qwen3.8-27b',
         'messages': [
           {'role': 'user', 'content': parts}
         ],
-        'max_tokens': 2000,
+        // Qwen may "think" before answering, so leave room for that plus the JSON.
+        'max_tokens': 4000,
         'temperature': 0.1,
       }),
     );
@@ -231,12 +307,21 @@ Rules: combine all content into one recipe, use "to taste" if qty missing, ignor
     }
 
     final data = jsonDecode(response.body);
-    final text = data['choices'][0]['message']['content'] as String;
-    final cleaned = text
-        .replaceAll(RegExp(r'```json\s*'), '')
-        .replaceAll(RegExp(r'```\s*'), '')
-        .trim();
-    return jsonDecode(cleaned) as Map<String, dynamic>;
+    final text = (data['choices'][0]['message']['content'] as String?) ?? '';
+    return _parseRecipeJson(text);
+  }
+
+  /// Pulls the recipe JSON out of the model's reply, ignoring any
+  /// <think>...</think> block or markdown fences around it.
+  Map<String, dynamic> _parseRecipeJson(String text) {
+    final cleaned = text.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '');
+    final start = cleaned.indexOf('{');
+    final end = cleaned.lastIndexOf('}');
+    if (start == -1 || end <= start) {
+      throw Exception('The AI reply did not contain a recipe. Try again.');
+    }
+    return jsonDecode(cleaned.substring(start, end + 1))
+        as Map<String, dynamic>;
   }
 
   Future<void> _saveRecipe(Map<String, dynamic> recipe) async {
@@ -415,6 +500,8 @@ Rules: combine all content into one recipe, use "to taste" if qty missing, ignor
   }
 
   Widget _buildContent() {
+    final showAddTile = _images.length < _maxImages;
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
       children: [
@@ -429,10 +516,10 @@ Rules: combine all content into one recipe, use "to taste" if qty missing, ignor
             height: 120,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              itemCount: _images.length + 1,
+              itemCount: _images.length + (showAddTile ? 1 : 0),
               separatorBuilder: (_, __) => const SizedBox(width: 10),
               itemBuilder: (ctx, i) {
-                if (i == _images.length) {
+                if (showAddTile && i == _images.length) {
                   return GestureDetector(
                     onTap: _showPickerSheet,
                     child: Container(
@@ -461,7 +548,7 @@ Rules: combine all content into one recipe, use "to taste" if qty missing, ignor
                 return Stack(children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(14),
-                    child: Image.file(_images[i],
+                    child: Image.memory(_images[i].bytes,
                         width: 90, height: 120, fit: BoxFit.cover),
                   ),
                   Positioned(

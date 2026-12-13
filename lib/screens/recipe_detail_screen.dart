@@ -393,6 +393,18 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // With a photo, the title is drawn over the photo in the
+                  // app bar. Without one, it lives here so it is never clipped.
+                  if (widget.image == null) ...[
+                    const SizedBox(height: 4),
+                    Text(_title,
+                        style: const TextStyle(
+                            fontSize: 26,
+                            fontFamily: 'Georgia',
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF1C1008),
+                            height: 1.2)),
+                  ],
                   const SizedBox(height: 20),
                   _buildCategoryChip(),
                   const SizedBox(height: 20),
@@ -455,7 +467,8 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
 
   Widget _buildAppBar(BuildContext context) {
     return SliverAppBar(
-      expandedHeight: widget.image != null ? 260 : 100,
+      // No photo: a plain pinned bar (the title is shown in the page body).
+      expandedHeight: widget.image != null ? 260 : null,
       pinned: true,
       backgroundColor: const Color(0xFFF5EFE6),
       elevation: 0,
@@ -502,9 +515,9 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
           ),
         ),
       ],
-      flexibleSpace: FlexibleSpaceBar(
-        background: widget.image != null
-            ? Stack(fit: StackFit.expand, children: [
+      flexibleSpace: widget.image != null
+          ? FlexibleSpaceBar(
+              background: Stack(fit: StackFit.expand, children: [
                 Image.file(widget.image!, fit: BoxFit.cover),
                 Container(
                   decoration: const BoxDecoration(
@@ -528,21 +541,9 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                           color: Color(0xFF1C1008),
                           height: 1.2)),
                 ),
-              ])
-            : Padding(
-                padding: const EdgeInsets.fromLTRB(20, 70, 20, 16),
-                child: Align(
-                  alignment: Alignment.bottomLeft,
-                  child: Text(_title,
-                      style: const TextStyle(
-                          fontSize: 26,
-                          fontFamily: 'Georgia',
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF1C1008),
-                          height: 1.2)),
-                ),
-              ),
-      ),
+              ]),
+            )
+          : null,
     );
   }
 

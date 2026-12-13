@@ -1,0 +1,9 @@
+name = "kadukuvara-proxy"
+main = "index.mjs"
+compatibility_date = "2025-01-01"
+
+[vars]
+# Your site's address once hosted (no trailing slash). Several can be comma-separated.
+ALLOWED_ORIGINS = "https://kadukuvara.pages.dev"
+# Lets `flutter run -d chrome` call the Worker while testing. Set to "false" before sharing the site.
+ALLOW_LOCALHOST = "true"
