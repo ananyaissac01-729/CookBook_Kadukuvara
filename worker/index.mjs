@@ -43,8 +43,12 @@ export default {
       }
       if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
 
-      if (!env.GROQ_API_KEY || !env.SUPADATA_API_KEY || !env.APP_PASSCODE) {
-        throw new HttpError(500, 'Server is not configured');
+      const missing = ['GROQ_API_KEY', 'SUPADATA_API_KEY', 'APP_PASSCODE'].filter(
+        (name) => !env[name],
+      );
+      if (missing.length > 0) {
+        // TEMPORARY while debugging: names only, never values. Remove once it works.
+        throw new HttpError(500, `Server is not configured (missing or empty: ${missing.join(', ')})`);
       }
       if (!originAllowed(origin, env)) throw new HttpError(403, 'Forbidden');
       if (request.headers.get('X-App-Passcode') !== env.APP_PASSCODE) {

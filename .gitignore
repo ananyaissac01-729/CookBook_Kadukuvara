@@ -47,3 +47,7 @@ lib/config/api_keys.dart
 android/build/
 hs_err_pid*.log
 .codex/
+
+.wrangler/
+cookbook_for_claude.zip
+.dev.vars

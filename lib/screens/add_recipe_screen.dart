@@ -31,7 +31,39 @@ class _AddRecipeScreenState extends State<AddRecipeScreen> {
   // Web only: set at build time with
   //   --dart-define=WORKER_URL=https://... --dart-define=APP_PASSCODE=...
   static const _workerUrl = String.fromEnvironment('WORKER_URL');
-  static const _passcode = String.fromEnvironment('APP_PASSCODE');
+  String _passcode = '';
+
+Future<bool> _ensurePasscode() async {
+  final prefs = await SharedPreferences.getInstance();
+  _passcode = prefs.getString('app_passcode') ?? '';
+  if (_passcode.isNotEmpty) return true;
+  if (!mounted) return false;
+
+  var typed = '';
+  final result = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Enter passcode'),
+      content: TextField(
+        autofocus: true,
+        obscureText: true,
+        onChanged: (v) => typed = v,
+        onSubmitted: (v) => Navigator.pop(ctx, v),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, typed),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
+
+  _passcode = result?.trim() ?? '';
+  if (_passcode.isEmpty) return false;
+  await prefs.setString('app_passcode', _passcode);
+  return true;
+}
 
   final List<_Pic> _images = [];
   final _urlCtrl = TextEditingController();
@@ -153,6 +185,9 @@ class _AddRecipeScreenState extends State<AddRecipeScreen> {
 
     setState(() => _status =
         useUrl ? 'Reading the link...' : 'Reading your photos...');
+    if (!await _ensurePasscode()) {
+      throw Exception('Passcode required');
+    }
 
     final response = await http.post(
       Uri.parse('$_workerUrl/${useUrl ? 'url' : 'image'}'),
@@ -166,6 +201,11 @@ class _AddRecipeScreenState extends State<AddRecipeScreen> {
             : {'images': _imageDataUrls()},
       ),
     );
+
+    if (response.statusCode == 401) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('app_passcode');
+    }
 
     if (response.statusCode != 200) {
       String message = 'Server error ${response.statusCode}';

@@ -4,7 +4,7 @@ Flutter recipe app. Extracts recipes from images and URLs using AI.
 
 ## Stack
 - Flutter, local storage via shared_preferences (key: recipes_v1)
-- Images: Groq, meta-llama/llama-4-scout
+- Images: Groq, qwen/qwen3.8-27b
 - URLs (YouTube, Instagram, websites): Supadata, falling back in order:
   transcript, then description, then metadata
 - Keys live in lib/config/api_keys.dart (gitignored)

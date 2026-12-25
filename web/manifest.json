@@ -1,12 +1,12 @@
 {
-    "name": "cookbook_app",
-    "short_name": "cookbook_app",
+    "name": "Kadukuvara — Your Cookbook",
+    "short_name": "Kadukuvara",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#F5EFE6",
+    "theme_color": "#C0503A",
+    "description": "Save, organize, and cook from your personal recipe collection.",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

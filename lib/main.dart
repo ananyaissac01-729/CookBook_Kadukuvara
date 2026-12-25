@@ -8,6 +8,8 @@ import 'screens/convert_screen.dart';
 import 'screens/recipe_detail_screen.dart';
 import 'splash_screen.dart';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'utils/file_download.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -242,13 +244,21 @@ Future<void> _exportRecipes() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_prefsKey) ?? '[]';
 
-    final dir = await getTemporaryDirectory();
     final stamp = DateTime.now()
         .toIso8601String()
         .split('.')
         .first
         .replaceAll(':', '-');
-    final file = File('${dir.path}/cookbook_backup_$stamp.json');
+    final fileName = 'cookbook_backup_$stamp.json';
+
+    if (kIsWeb) {
+      // Browsers have no temp folder or share sheet, so download the file.
+      downloadTextFile(fileName, raw);
+      return;
+    }
+
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/$fileName');
     await file.writeAsString(raw);
 
     await Share.shareXFiles(
@@ -275,11 +285,19 @@ Future<void> _importRecipes() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['json'],
+      withData: true, // browsers give bytes, not a file path
     );
-    if (result == null || result.files.single.path == null) return;
+    if (result == null) return;
 
-    final file = File(result.files.single.path!);
-    final content = await file.readAsString();
+    final picked = result.files.single;
+    final String content;
+    if (picked.bytes != null) {
+      content = utf8.decode(picked.bytes!);
+    } else if (picked.path != null) {
+      content = await File(picked.path!).readAsString();
+    } else {
+      return;
+    }
 
     // Validate
     late List<dynamic> imported;

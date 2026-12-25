@@ -3,7 +3,8 @@ main = "index.mjs"
 compatibility_date = "2025-01-01"
 
 [vars]
-# Your site's address once hosted (no trailing slash). Several can be comma-separated.
-ALLOWED_ORIGINS = "https://kadukuvara.pages.dev"
-# Lets `flutter run -d chrome` call the Worker while testing. Set to "false" before sharing the site.
+# Your live site's address (no trailing slash). Several can be comma-separated.
+ALLOWED_ORIGINS = "https://kadukuvara-2mm.pages.dev"
+# "true" lets `flutter run -d chrome` call the Worker while testing.
+# Set to "false" once everything works, then run `npx wrangler deploy` again.
 ALLOW_LOCALHOST = "true"
