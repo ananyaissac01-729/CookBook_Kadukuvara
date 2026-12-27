@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:flutter/cupertino.dart' show CupertinoButton;
+import 'package:flutter/cupertino.dart' show CupertinoButton, CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,6 +12,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'utils/file_download.dart';
 import 'utils/folders.dart';
+import 'widgets/folder_tile.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -427,7 +428,7 @@ Future<void> _importRecipes() async {
 }
 
   int _currentTab = 0;
-  String _selectedTag = 'All'; // 'All' or a category name
+  String _selectedTag = ''; // '' = folder grid, 'All' or a folder name
   final _searchCtrl = TextEditingController();
   late AnimationController _fadeCtrl;
   late Animation<double> _fadeAnim;
@@ -456,9 +457,9 @@ Future<void> _importRecipes() async {
     }
     _allTags = ['All', ...await syncFolders(_recipes.map((r) => r.category))];
     if (!mounted) return;
-    // If the currently selected chip disappeared, reset to All
-    if (_selectedTag != 'All' && !_allTags.contains(_selectedTag)) {
-      _selectedTag = 'All';
+    // If the open folder disappeared, go back to the folder grid
+    if (_selectedTag.isNotEmpty && !_allTags.contains(_selectedTag)) {
+      _selectedTag = '';
     }
     setState(() => _loaded = true);
     _fadeCtrl.forward();
@@ -479,10 +480,7 @@ Future<void> _importRecipes() async {
     if (name == null) return null;
     final folders = await syncFolders([name]);
     if (!mounted) return null;
-    setState(() {
-      _allTags = ['All', ...folders];
-      _selectedTag = name;
-    });
+    setState(() => _allTags = ['All', ...folders]);
     return name;
   }
 
@@ -513,7 +511,7 @@ Future<void> _importRecipes() async {
       _retag(folder, newName);
       _allTags = ['All', ...folders.toList()..sort()];
       if (_selectedTag == folder) {
-        _selectedTag = newName.isEmpty ? 'All' : newName;
+        _selectedTag = newName;
       }
     });
     await saveFolders(_folders);
@@ -544,8 +542,9 @@ Future<void> _importRecipes() async {
   List<Recipe> get _filtered {
     final q = _searchCtrl.text.toLowerCase();
     return _recipes.where((r) {
-      final matchFilter =
-          _selectedTag == 'All' || r.category == _selectedTag;
+      final matchFilter = _selectedTag.isEmpty ||
+          _selectedTag == 'All' ||
+          r.category == _selectedTag;
       final matchSearch = q.isEmpty ||
           r.title.toLowerCase().contains(q) ||
           r.category.toLowerCase().contains(q) ||
@@ -672,35 +671,46 @@ Future<void> _importRecipes() async {
       );
     }
 
-    return Scaffold(
-      backgroundColor: const Color(0xFFF5EFE6),
-      body: FadeTransition(
-        opacity: _fadeAnim,
-        child: SafeArea(
-          bottom: false,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildHeader(),
-              _buildSearchBar(),
-              _buildTagChips(),
-              const SizedBox(height: 4),
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 280),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  child: KeyedSubtree(
-                    key: ValueKey(_selectedTag),
-                    child: _buildRecipeList(),
+    final searching = _searchCtrl.text.isNotEmpty;
+    final showGrid = _selectedTag.isEmpty && !searching;
+
+    return PopScope(
+      // The phone's back button closes the open folder first
+      canPop: _selectedTag.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(() => _selectedTag = '');
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF5EFE6),
+        body: FadeTransition(
+          opacity: _fadeAnim,
+          child: SafeArea(
+            bottom: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildHeader(),
+                _buildSearchBar(),
+                if (_selectedTag.isNotEmpty) _buildFolderBar(),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 280),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    child: KeyedSubtree(
+                      key: ValueKey('$_selectedTag|$showGrid'),
+                      child:
+                          showGrid ? _buildFolderGrid() : _buildRecipeList(),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
+        bottomNavigationBar: _buildBottomNav(),
       ),
-      bottomNavigationBar: _buildBottomNav(),
     );
   }
 
@@ -800,70 +810,92 @@ Future<void> _importRecipes() async {
     );
   }
 
-  Widget _buildTagChips() {
-    final scrollable = _allTags.where((t) => t != 'All').toList();
-
+  /// Back button and name of the open folder.
+  Widget _buildFolderBar() {
     return Padding(
-      padding: const EdgeInsets.only(top: 14, bottom: 6),
-      child: SizedBox(
-        height: 36,
-        child: Row(
-          children: [
-            // Fixed "All" chip
-            Padding(
-              padding: const EdgeInsets.only(left: 20, right: 8),
-              child: _chip('All', _selectedTag == 'All'),
-            ),
-            // Scrollable categories
-            Expanded(
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.only(right: 20),
-                physics: const BouncingScrollPhysics(),
-                itemCount: scrollable.length + 1,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (ctx, i) {
-                  if (i == scrollable.length) {
-                    return _chip('+ New folder', false, onTap: _createFolder);
-                  }
-                  final tag = scrollable[i];
-                  return _chip(tag, tag == _selectedTag,
-                      onLongPress: () => _folderOptions(tag));
-                },
-              ),
-            ),
-          ],
+      padding: const EdgeInsets.fromLTRB(12, 10, 20, 0),
+      child: Row(children: [
+        IconButton(
+          onPressed: () => setState(() => _selectedTag = ''),
+          icon: const Icon(Icons.arrow_back_ios_new_rounded,
+              size: 18, color: Color(0xFFC0503A)),
         ),
-      ),
+        Expanded(
+          child: Text(_selectedTag == 'All' ? 'All recipes' : _selectedTag,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  fontSize: 20,
+                  fontFamily: 'Georgia',
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF1C1008))),
+        ),
+      ]),
     );
   }
 
-  Widget _chip(String tag, bool active,
-      {VoidCallback? onTap, VoidCallback? onLongPress}) {
-    return GestureDetector(
-      onTap: onTap ?? () => setState(() => _selectedTag = tag),
-      onLongPress: onLongPress,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeInOut,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: active ? const Color(0xFFC0503A) : const Color(0xFFEDE5D8),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-              color: active
-                  ? const Color(0xFFC0503A)
-                  : const Color(0xFFD4C9B8),
-              width: 1),
+  Widget _buildFolderGrid() {
+    return CustomScrollView(
+      physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics()),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(24, 14, 20, 12),
+          sliver: SliverToBoxAdapter(
+            child: Row(children: [
+              Expanded(
+                child: Text(
+                    '${_folders.length} folder${_folders.length == 1 ? '' : 's'}',
+                    style: const TextStyle(
+                        fontSize: 14,
+                        fontFamily: 'Georgia',
+                        color: Color(0xFF6B4F35))),
+              ),
+              IconButton(
+                onPressed: _createFolder,
+                tooltip: 'New folder',
+                style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xFFEDE5D8)),
+                icon: const Icon(Icons.add_rounded, color: Color(0xFF4A3728)),
+              ),
+            ]),
+          ),
         ),
-        child: Text(tag,
-            style: TextStyle(
-                fontSize: 13,
-                fontFamily: 'Georgia',
-                fontWeight: FontWeight.w500,
-                color: active ? Colors.white : const Color(0xFF4A3728))),
-      ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+          sliver: SliverGrid(
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 200,
+              mainAxisSpacing: 22,
+              crossAxisSpacing: 18,
+              childAspectRatio: 1.12,
+            ),
+            delegate: SliverChildListDelegate([
+              FolderTile(
+                name: 'All recipes',
+                color: const Color(0xFFD9735F),
+                count: _recipes.length,
+                emojis: _recipes.reversed.map((r) => r.emoji).take(3).toList(),
+                onTap: () => setState(() => _selectedTag = 'All'),
+              ),
+              for (final folder in _folders) _folderTile(folder),
+            ]),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _folderTile(String folder) {
+    final inside = _recipes.where((r) => r.category == folder).toList();
+    return FolderTile(
+      key: ValueKey(folder),
+      name: folder,
+      color: folderColor(folder),
+      count: inside.length,
+      emojis: inside.reversed.map((r) => r.emoji).take(3).toList(),
+      onTap: () => setState(() => _selectedTag = folder),
+      onOptions: () => _folderOptions(folder),
     );
   }
 
@@ -879,7 +911,7 @@ Future<void> _importRecipes() async {
               _recipes.isEmpty
                   ? 'No recipes yet\nTap + to add your first one!'
                   : _searchCtrl.text.isEmpty
-                      ? 'This folder is empty\nHold a recipe to move it here'
+                      ? 'This folder is empty\nHold a recipe in All recipes to move it here'
                       : 'No recipes found',
               textAlign: TextAlign.center,
               style: const TextStyle(
@@ -926,7 +958,11 @@ Future<void> _importRecipes() async {
               icon: Icons.menu_book_rounded,
               label: 'Recipes',
               active: _currentTab == 0,
-              onTap: () => setState(() => _currentTab = 0),
+              onTap: () => setState(() {
+                _currentTab = 0;
+                _selectedTag = '';
+                _searchCtrl.clear();
+              }),
             ),
             _NavAddButton(
               onTap: () async {

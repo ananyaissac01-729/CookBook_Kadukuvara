@@ -10,13 +10,11 @@ class SplashScreen extends StatefulWidget {
 }
 
 class _SplashScreenState extends State<SplashScreen>
-    with TickerProviderStateMixin {
+    with SingleTickerProviderStateMixin {
   late AnimationController _logoCtrl;
-  late AnimationController _exitCtrl;
 
   late Animation<double> _logoScale;
   late Animation<double> _logoFade;
-  late Animation<double> _exitFade;
 
   @override
   void initState() {
@@ -47,31 +45,21 @@ class _SplashScreenState extends State<SplashScreen>
           curve: const Interval(0.0, 0.5, curve: Curves.easeOut)),
     );
 
-    // Exit fade
-    _exitCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 500),
-    );
-
-    _exitFade = Tween<double>(begin: 1.0, end: 0.0).animate(
-      CurvedAnimation(parent: _exitCtrl, curve: Curves.easeIn),
-    );
-
     _runSequence();
   }
 
   Future<void> _runSequence() async {
-    // Wait a frame then pop in
-    await Future.delayed(const Duration(milliseconds: 100));
+    // precacheImage can't run during initState, so wait for the first frame
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    // Decode the picture first so it doesn't appear halfway through the pop-in
+    await precacheImage(
+        const AssetImage('assets/welcome_screen.png'), context);
     if (!mounted) return;
     await _logoCtrl.forward();
 
-    // Hold for 1.8s
-    await Future.delayed(const Duration(milliseconds: 1800));
-    if (!mounted) return;
-
-    // Fade out
-    await _exitCtrl.forward();
+    // Short hold
+    await Future.delayed(const Duration(milliseconds: 700));
     if (!mounted) return;
 
     // Restore system UI
@@ -80,7 +68,7 @@ class _SplashScreenState extends State<SplashScreen>
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
         pageBuilder: (_, __, ___) => widget.home,
-        transitionDuration: const Duration(milliseconds: 300),
+        transitionDuration: const Duration(milliseconds: 500),
         transitionsBuilder: (_, anim, __, child) =>
             FadeTransition(opacity: anim, child: child),
       ),
@@ -90,43 +78,26 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   void dispose() {
     _logoCtrl.dispose();
-    _exitCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFDF6EC),
-      body: AnimatedBuilder(
-        animation: Listenable.merge([_logoCtrl, _exitCtrl]),
-        builder: (_, __) {
-          return Opacity(
-            opacity: _exitFade.value,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                // Background
-                Container(color: const Color(0xFFFDF6EC)),
-
-                // Full image centered with pop-in
-                Center(
-                  child: FadeTransition(
-                    opacity: _logoFade,
-                    child: ScaleTransition(
-                      scale: _logoScale,
-                      child: Image.asset(
-                        'assets/welcome_screen.png',
-                        width: MediaQuery.of(context).size.width,
-                        fit: BoxFit.fitWidth,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+      // Same cream as the edges of the welcome picture, so no border shows
+      backgroundColor: const Color(0xFFFCE7C1),
+      body: Center(
+        child: FadeTransition(
+          opacity: _logoFade,
+          child: ScaleTransition(
+            scale: _logoScale,
+            child: Image.asset(
+              'assets/welcome_screen.png',
+              width: MediaQuery.of(context).size.width,
+              fit: BoxFit.fitWidth,
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }
