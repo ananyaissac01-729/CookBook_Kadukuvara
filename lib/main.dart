@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/cupertino.dart' show CupertinoButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,6 +11,7 @@ import 'splash_screen.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'utils/file_download.dart';
+import 'utils/folders.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -38,6 +40,11 @@ class CookbookApp extends StatelessWidget {
           surface: Color(0xFFF5EFE6),
         ),
         fontFamily: 'Georgia',
+        // iPhone-style slide and swipe-back on every platform, web included.
+        pageTransitionsTheme: PageTransitionsTheme(builders: {
+          for (final p in TargetPlatform.values)
+            p: const CupertinoPageTransitionsBuilder(),
+        }),
       ),
       home: const SplashScreen(home: HomeScreen()),
     );
@@ -447,7 +454,8 @@ Future<void> _importRecipes() async {
       _recipes =
           list.map((e) => Recipe.fromJson(e as Map<String, dynamic>)).toList();
     }
-    _rebuildTags();
+    _allTags = ['All', ...await syncFolders(_recipes.map((r) => r.category))];
+    if (!mounted) return;
     // If the currently selected chip disappeared, reset to All
     if (_selectedTag != 'All' && !_allTags.contains(_selectedTag)) {
       _selectedTag = 'All';
@@ -462,14 +470,68 @@ Future<void> _importRecipes() async {
         _prefsKey, jsonEncode(_recipes.map((r) => r.toJson()).toList()));
   }
 
-  /// Chip row = categories only.
-  void _rebuildTags() {
-    final set = <String>{};
-    for (final r in _recipes) {
-      if (r.category.isNotEmpty) set.add(r.category);
+  // ─── Folders ─────────────────────────────────────────────────────
+
+  List<String> get _folders => _allTags.sublist(1);
+
+  Future<String?> _createFolder() async {
+    final name = await askFolderName(context);
+    if (name == null) return null;
+    final folders = await syncFolders([name]);
+    if (!mounted) return null;
+    setState(() {
+      _allTags = ['All', ...folders];
+      _selectedTag = name;
+    });
+    return name;
+  }
+
+  /// Moves every recipe in [from] to [to] ('' means no folder).
+  void _retag(String from, String to) {
+    _recipes = _recipes
+        .map((r) => r.category == from
+            ? Recipe.fromJson({...r.toJson(), 'category': to})
+            : r)
+        .toList();
+  }
+
+  Future<void> _folderOptions(String folder) async {
+    HapticFeedback.mediumImpact();
+    const delete = 'Delete folder (keeps recipes)';
+    final action = await pickAction(context, folder, ['Rename', delete],
+        destructive: delete);
+    if (action == null || !mounted) return;
+    var newName = '';
+    if (action == 'Rename') {
+      final name = await askFolderName(context, initial: folder);
+      if (name == null || !mounted) return;
+      newName = name;
     }
-    final sorted = set.toList()..sort();
-    _allTags = ['All', ...sorted];
+    final folders = {..._folders}..remove(folder);
+    if (newName.isNotEmpty) folders.add(newName);
+    setState(() {
+      _retag(folder, newName);
+      _allTags = ['All', ...folders.toList()..sort()];
+      if (_selectedTag == folder) {
+        _selectedTag = newName.isEmpty ? 'All' : newName;
+      }
+    });
+    await saveFolders(_folders);
+    await _saveRecipes();
+  }
+
+  Future<void> _moveRecipe(Recipe recipe) async {
+    const none = 'No folder', create = 'New folder…';
+    var target = await pickAction(context, 'Move "${recipe.title}" to',
+        [..._folders, none, create]);
+    if (target == null || !mounted) return;
+    if (target == create) target = await _createFolder();
+    if (target == null) return;
+    final i = _recipes.indexOf(recipe);
+    if (i < 0) return;
+    setState(() => _recipes[i] = Recipe.fromJson(
+        {...recipe.toJson(), 'category': target == none ? '' : target}));
+    await _saveRecipes();
   }
 
   @override
@@ -552,7 +614,6 @@ Future<void> _importRecipes() async {
               final removed = recipe;
               setState(() {
                 _recipes.remove(recipe);
-                _rebuildTags();
               });
               await _saveRecipes();
               if (!mounted) return;
@@ -571,7 +632,6 @@ Future<void> _importRecipes() async {
                     onPressed: () async {
                       setState(() {
                         _recipes.add(removed);
-                        _rebuildTags();
                       });
                       await _saveRecipes();
                     },
@@ -625,7 +685,17 @@ Future<void> _importRecipes() async {
               _buildSearchBar(),
               _buildTagChips(),
               const SizedBox(height: 4),
-              Expanded(child: _buildRecipeList()),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 280),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  child: KeyedSubtree(
+                    key: ValueKey(_selectedTag),
+                    child: _buildRecipeList(),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -749,11 +819,16 @@ Future<void> _importRecipes() async {
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.only(right: 20),
-                itemCount: scrollable.length,
+                physics: const BouncingScrollPhysics(),
+                itemCount: scrollable.length + 1,
                 separatorBuilder: (_, __) => const SizedBox(width: 8),
                 itemBuilder: (ctx, i) {
+                  if (i == scrollable.length) {
+                    return _chip('+ New folder', false, onTap: _createFolder);
+                  }
                   final tag = scrollable[i];
-                  return _chip(tag, tag == _selectedTag);
+                  return _chip(tag, tag == _selectedTag,
+                      onLongPress: () => _folderOptions(tag));
                 },
               ),
             ),
@@ -763,9 +838,11 @@ Future<void> _importRecipes() async {
     );
   }
 
-  Widget _chip(String tag, bool active) {
+  Widget _chip(String tag, bool active,
+      {VoidCallback? onTap, VoidCallback? onLongPress}) {
     return GestureDetector(
-      onTap: () => setState(() => _selectedTag = tag),
+      onTap: onTap ?? () => setState(() => _selectedTag = tag),
+      onLongPress: onLongPress,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         curve: Curves.easeInOut,
@@ -801,7 +878,9 @@ Future<void> _importRecipes() async {
             Text(
               _recipes.isEmpty
                   ? 'No recipes yet\nTap + to add your first one!'
-                  : 'No recipes found',
+                  : _searchCtrl.text.isEmpty
+                      ? 'This folder is empty\nHold a recipe to move it here'
+                      : 'No recipes found',
               textAlign: TextAlign.center,
               style: const TextStyle(
                   fontSize: 16,
@@ -814,10 +893,15 @@ Future<void> _importRecipes() async {
       );
     }
     return ListView.separated(
+      physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics()),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
       itemCount: recipes.length,
       separatorBuilder: (_, __) => const SizedBox(height: 12),
       itemBuilder: (ctx, i) => _RecipeCard(
+        key: ValueKey(recipes[i].title),
+        onMove: () => _moveRecipe(recipes[i]),
         recipe: recipes[i],
         index: i,
         onTap: () => _openRecipe(recipes[i]),
@@ -878,7 +962,11 @@ class _RecipeCard extends StatefulWidget {
   final VoidCallback onTap;
   final VoidCallback onDelete;
 
+  final VoidCallback onMove;
+
   const _RecipeCard({
+    super.key,
+    required this.onMove,
     required this.recipe,
     required this.index,
     required this.onTap,
@@ -900,9 +988,9 @@ class _RecipeCardState extends State<_RecipeCard>
     super.initState();
     _slideCtrl = AnimationController(
         vsync: this,
-        duration: Duration(milliseconds: 350 + widget.index * 60));
+        duration: Duration(milliseconds: 250 + widget.index.clamp(0, 6) * 40));
     _slideAnim =
-        Tween<Offset>(begin: const Offset(0, 0.3), end: Offset.zero).animate(
+        Tween<Offset>(begin: const Offset(0, 0.08), end: Offset.zero).animate(
             CurvedAnimation(parent: _slideCtrl, curve: Curves.easeOut));
     _fadeAnim = CurvedAnimation(parent: _slideCtrl, curve: Curves.easeOut);
     _slideCtrl.forward();
@@ -988,6 +1076,18 @@ class _RecipeCardState extends State<_RecipeCard>
                         color: Color(0xFF1C1008))),
               ]),
             ),
+          ),
+          const SizedBox(height: 10),
+          CupertinoButton(
+            onPressed: () {
+              Navigator.pop(context);
+              widget.onMove();
+            },
+            child: const Text('Move to folder',
+                style: TextStyle(
+                    fontFamily: 'Georgia',
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFFC0503A))),
           ),
           const SizedBox(height: 10),
           GestureDetector(

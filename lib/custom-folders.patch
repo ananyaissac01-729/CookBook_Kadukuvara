@@ -1,0 +1,453 @@
+diff --git a/lib/main.dart b/lib/main.dart
+index cf72d70..650b4db 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -1,4 +1,5 @@
+ import 'dart:convert';
++import 'package:flutter/cupertino.dart' show CupertinoButton;
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+@@ -10,6 +11,7 @@ import 'splash_screen.dart';
+ import 'dart:io';
+ import 'package:flutter/foundation.dart' show kIsWeb;
+ import 'utils/file_download.dart';
++import 'utils/folders.dart';
+ import 'package:file_picker/file_picker.dart';
+ import 'package:path_provider/path_provider.dart';
+ import 'package:share_plus/share_plus.dart';
+@@ -38,6 +40,11 @@ class CookbookApp extends StatelessWidget {
+           surface: Color(0xFFF5EFE6),
+         ),
+         fontFamily: 'Georgia',
++        // iPhone-style slide and swipe-back on every platform, web included.
++        pageTransitionsTheme: PageTransitionsTheme(builders: {
++          for (final p in TargetPlatform.values)
++            p: const CupertinoPageTransitionsBuilder(),
++        }),
+       ),
+       home: const SplashScreen(home: HomeScreen()),
+     );
+@@ -447,7 +454,8 @@ Future<void> _importRecipes() async {
+       _recipes =
+           list.map((e) => Recipe.fromJson(e as Map<String, dynamic>)).toList();
+     }
+-    _rebuildTags();
++    _allTags = ['All', ...await syncFolders(_recipes.map((r) => r.category))];
++    if (!mounted) return;
+     // If the currently selected chip disappeared, reset to All
+     if (_selectedTag != 'All' && !_allTags.contains(_selectedTag)) {
+       _selectedTag = 'All';
+@@ -462,14 +470,68 @@ Future<void> _importRecipes() async {
+         _prefsKey, jsonEncode(_recipes.map((r) => r.toJson()).toList()));
+   }
+ 
+-  /// Chip row = categories only.
+-  void _rebuildTags() {
+-    final set = <String>{};
+-    for (final r in _recipes) {
+-      if (r.category.isNotEmpty) set.add(r.category);
++  // ─── Folders ─────────────────────────────────────────────────────
++
++  List<String> get _folders => _allTags.sublist(1);
++
++  Future<String?> _createFolder() async {
++    final name = await askFolderName(context);
++    if (name == null) return null;
++    final folders = await syncFolders([name]);
++    if (!mounted) return null;
++    setState(() {
++      _allTags = ['All', ...folders];
++      _selectedTag = name;
++    });
++    return name;
++  }
++
++  /// Moves every recipe in [from] to [to] ('' means no folder).
++  void _retag(String from, String to) {
++    _recipes = _recipes
++        .map((r) => r.category == from
++            ? Recipe.fromJson({...r.toJson(), 'category': to})
++            : r)
++        .toList();
++  }
++
++  Future<void> _folderOptions(String folder) async {
++    HapticFeedback.mediumImpact();
++    const delete = 'Delete folder (keeps recipes)';
++    final action = await pickAction(context, folder, ['Rename', delete],
++        destructive: delete);
++    if (action == null || !mounted) return;
++    var newName = '';
++    if (action == 'Rename') {
++      final name = await askFolderName(context, initial: folder);
++      if (name == null || !mounted) return;
++      newName = name;
+     }
+-    final sorted = set.toList()..sort();
+-    _allTags = ['All', ...sorted];
++    final folders = {..._folders}..remove(folder);
++    if (newName.isNotEmpty) folders.add(newName);
++    setState(() {
++      _retag(folder, newName);
++      _allTags = ['All', ...folders.toList()..sort()];
++      if (_selectedTag == folder) {
++        _selectedTag = newName.isEmpty ? 'All' : newName;
++      }
++    });
++    await saveFolders(_folders);
++    await _saveRecipes();
++  }
++
++  Future<void> _moveRecipe(Recipe recipe) async {
++    const none = 'No folder', create = 'New folder…';
++    var target = await pickAction(context, 'Move "${recipe.title}" to',
++        [..._folders, none, create]);
++    if (target == null || !mounted) return;
++    if (target == create) target = await _createFolder();
++    if (target == null) return;
++    final i = _recipes.indexOf(recipe);
++    if (i < 0) return;
++    setState(() => _recipes[i] = Recipe.fromJson(
++        {...recipe.toJson(), 'category': target == none ? '' : target}));
++    await _saveRecipes();
+   }
+ 
+   @override
+@@ -552,7 +614,6 @@ Future<void> _importRecipes() async {
+               final removed = recipe;
+               setState(() {
+                 _recipes.remove(recipe);
+-                _rebuildTags();
+               });
+               await _saveRecipes();
+               if (!mounted) return;
+@@ -571,7 +632,6 @@ Future<void> _importRecipes() async {
+                     onPressed: () async {
+                       setState(() {
+                         _recipes.add(removed);
+-                        _rebuildTags();
+                       });
+                       await _saveRecipes();
+                     },
+@@ -625,7 +685,17 @@ Future<void> _importRecipes() async {
+               _buildSearchBar(),
+               _buildTagChips(),
+               const SizedBox(height: 4),
+-              Expanded(child: _buildRecipeList()),
++              Expanded(
++                child: AnimatedSwitcher(
++                  duration: const Duration(milliseconds: 280),
++                  switchInCurve: Curves.easeOutCubic,
++                  switchOutCurve: Curves.easeInCubic,
++                  child: KeyedSubtree(
++                    key: ValueKey(_selectedTag),
++                    child: _buildRecipeList(),
++                  ),
++                ),
++              ),
+             ],
+           ),
+         ),
+@@ -749,11 +819,16 @@ Future<void> _importRecipes() async {
+               child: ListView.separated(
+                 scrollDirection: Axis.horizontal,
+                 padding: const EdgeInsets.only(right: 20),
+-                itemCount: scrollable.length,
++                physics: const BouncingScrollPhysics(),
++                itemCount: scrollable.length + 1,
+                 separatorBuilder: (_, __) => const SizedBox(width: 8),
+                 itemBuilder: (ctx, i) {
++                  if (i == scrollable.length) {
++                    return _chip('+ New folder', false, onTap: _createFolder);
++                  }
+                   final tag = scrollable[i];
+-                  return _chip(tag, tag == _selectedTag);
++                  return _chip(tag, tag == _selectedTag,
++                      onLongPress: () => _folderOptions(tag));
+                 },
+               ),
+             ),
+@@ -763,9 +838,11 @@ Future<void> _importRecipes() async {
+     );
+   }
+ 
+-  Widget _chip(String tag, bool active) {
++  Widget _chip(String tag, bool active,
++      {VoidCallback? onTap, VoidCallback? onLongPress}) {
+     return GestureDetector(
+-      onTap: () => setState(() => _selectedTag = tag),
++      onTap: onTap ?? () => setState(() => _selectedTag = tag),
++      onLongPress: onLongPress,
+       child: AnimatedContainer(
+         duration: const Duration(milliseconds: 200),
+         curve: Curves.easeInOut,
+@@ -801,7 +878,9 @@ Future<void> _importRecipes() async {
+             Text(
+               _recipes.isEmpty
+                   ? 'No recipes yet\nTap + to add your first one!'
+-                  : 'No recipes found',
++                  : _searchCtrl.text.isEmpty
++                      ? 'This folder is empty\nHold a recipe to move it here'
++                      : 'No recipes found',
+               textAlign: TextAlign.center,
+               style: const TextStyle(
+                   fontSize: 16,
+@@ -814,10 +893,15 @@ Future<void> _importRecipes() async {
+       );
+     }
+     return ListView.separated(
++      physics: const BouncingScrollPhysics(
++          parent: AlwaysScrollableScrollPhysics()),
++      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+       padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+       itemCount: recipes.length,
+       separatorBuilder: (_, __) => const SizedBox(height: 12),
+       itemBuilder: (ctx, i) => _RecipeCard(
++        key: ValueKey(recipes[i].title),
++        onMove: () => _moveRecipe(recipes[i]),
+         recipe: recipes[i],
+         index: i,
+         onTap: () => _openRecipe(recipes[i]),
+@@ -878,7 +962,11 @@ class _RecipeCard extends StatefulWidget {
+   final VoidCallback onTap;
+   final VoidCallback onDelete;
+ 
++  final VoidCallback onMove;
++
+   const _RecipeCard({
++    super.key,
++    required this.onMove,
+     required this.recipe,
+     required this.index,
+     required this.onTap,
+@@ -900,9 +988,9 @@ class _RecipeCardState extends State<_RecipeCard>
+     super.initState();
+     _slideCtrl = AnimationController(
+         vsync: this,
+-        duration: Duration(milliseconds: 350 + widget.index * 60));
++        duration: Duration(milliseconds: 250 + widget.index.clamp(0, 6) * 40));
+     _slideAnim =
+-        Tween<Offset>(begin: const Offset(0, 0.3), end: Offset.zero).animate(
++        Tween<Offset>(begin: const Offset(0, 0.08), end: Offset.zero).animate(
+             CurvedAnimation(parent: _slideCtrl, curve: Curves.easeOut));
+     _fadeAnim = CurvedAnimation(parent: _slideCtrl, curve: Curves.easeOut);
+     _slideCtrl.forward();
+@@ -990,6 +1078,18 @@ class _RecipeCardState extends State<_RecipeCard>
+             ),
+           ),
+           const SizedBox(height: 10),
++          CupertinoButton(
++            onPressed: () {
++              Navigator.pop(context);
++              widget.onMove();
++            },
++            child: const Text('Move to folder',
++                style: TextStyle(
++                    fontFamily: 'Georgia',
++                    fontWeight: FontWeight.bold,
++                    color: Color(0xFFC0503A))),
++          ),
++          const SizedBox(height: 10),
+           GestureDetector(
+             onTap: () {
+               Navigator.pop(context);
+diff --git a/lib/screens/recipe_detail_screen.dart b/lib/screens/recipe_detail_screen.dart
+index abc1a5c..6a9f8f2 100644
+--- a/lib/screens/recipe_detail_screen.dart
++++ b/lib/screens/recipe_detail_screen.dart
+@@ -2,6 +2,7 @@ import 'dart:convert';
+ import 'dart:io';
+ import 'package:flutter/material.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
++import '../utils/folders.dart';
+ 
+ class Ingredient {
+   String qty;
+@@ -72,16 +73,15 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
+   Future<void> _refreshExistingCategories() async {
+     final prefs = await SharedPreferences.getInstance();
+     final raw = prefs.getString('recipes_v1');
+-    if (raw == null) return;
+-    final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
++    final list =
++        (jsonDecode(raw ?? '[]') as List).cast<Map<String, dynamic>>();
+     final s = <String>{};
+     for (final r in list) {
+       final c = (r['category'] as String?) ?? '';
+       if (c.isNotEmpty) s.add(c);
+     }
+-    if (mounted) {
+-      setState(() => _existingCategories = s.toList()..sort());
+-    }
++    final folders = await syncFolders(s);
++    if (mounted) setState(() => _existingCategories = folders);
+   }
+ 
+   /// Saves edits back to SharedPreferences. Looks up by storage title.
+@@ -210,7 +210,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
+                         borderRadius: BorderRadius.circular(2))),
+               ),
+               const SizedBox(height: 20),
+-              const Text('Choose Category',
++              const Text('Choose folder',
+                   style: TextStyle(
+                       fontSize: 20,
+                       fontFamily: 'Georgia',
+@@ -218,7 +218,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
+                       color: Color(0xFF1C1008))),
+               const SizedBox(height: 16),
+               if (_existingCategories.isNotEmpty) ...[
+-                const Text('YOUR CATEGORIES',
++                const Text('Your folders',
+                     style: TextStyle(
+                         fontSize: 11,
+                         letterSpacing: 1.5,
+@@ -245,7 +245,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
+                 ),
+                 const SizedBox(height: 18),
+               ],
+-              const Text('OR TYPE A NEW ONE',
++              const Text('Or type a new one',
+                   style: TextStyle(
+                       fontSize: 11,
+                       letterSpacing: 1.5,
+@@ -282,7 +282,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
+                     SnackBar(
+                       content: Text(
+                           _category.isEmpty
+-                              ? 'Category cleared'
++                              ? 'Removed from folder'
+                               : 'Saved to "$_category"',
+                           style: const TextStyle(fontFamily: 'Georgia')),
+                       backgroundColor: const Color(0xFF4A7C59),
+@@ -299,7 +299,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
+                       color: const Color(0xFFC0503A),
+                       borderRadius: BorderRadius.circular(16)),
+                   alignment: Alignment.center,
+-                  child: const Text('Save Category',
++                  child: const Text('Save folder',
+                       style: TextStyle(
+                           color: Colors.white,
+                           fontSize: 15,
+@@ -445,7 +445,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
+                     ? const Color(0xFFC0503A)
+                     : const Color(0xFF9E8E7A)),
+             const SizedBox(width: 8),
+-            Text(hasCat ? _category : 'Add to category',
++            Text(hasCat ? _category : 'Add to folder',
+                 style: TextStyle(
+                     fontSize: 13,
+                     fontFamily: 'Georgia',
+diff --git a/lib/utils/folders.dart b/lib/utils/folders.dart
+new file mode 100644
+index 0000000..5e099c5
+--- /dev/null
++++ b/lib/utils/folders.dart
+@@ -0,0 +1,85 @@
++import 'package:flutter/cupertino.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++const foldersKey = 'folders_v1';
++const _accent = Color(0xFFC0503A);
++
++/// Saved folders plus any category already used by a recipe, sorted.
++Future<List<String>> syncFolders(Iterable<String> used) async {
++  final prefs = await SharedPreferences.getInstance();
++  final all = {...?prefs.getStringList(foldersKey), ...used}
++    ..removeWhere((f) => f.isEmpty);
++  final sorted = all.toList()..sort();
++  await prefs.setStringList(foldersKey, sorted);
++  return sorted;
++}
++
++Future<void> saveFolders(List<String> folders) async {
++  final prefs = await SharedPreferences.getInstance();
++  await prefs.setStringList(foldersKey, folders);
++}
++
++/// iOS-style name prompt. Returns null on cancel, blank or reserved names.
++Future<String?> askFolderName(BuildContext context, {String initial = ''}) async {
++  var name = initial;
++  final result = await showCupertinoDialog<String>(
++    context: context,
++    builder: (ctx) => CupertinoAlertDialog(
++      title: Text(initial.isEmpty ? 'New folder' : 'Rename folder'),
++      content: Padding(
++        padding: const EdgeInsets.only(top: 12),
++        child: CupertinoTextFormFieldRow(
++          initialValue: initial,
++          autofocus: true,
++          maxLength: 30,
++          placeholder: 'Folder name',
++          textCapitalization: TextCapitalization.words,
++          padding: EdgeInsets.zero,
++          decoration: BoxDecoration(
++              color: CupertinoColors.white,
++              borderRadius: BorderRadius.circular(8)),
++          onChanged: (v) => name = v,
++          onFieldSubmitted: (v) => Navigator.pop(ctx, v),
++        ),
++      ),
++      actions: [
++        CupertinoDialogAction(
++            onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
++        CupertinoDialogAction(
++            isDefaultAction: true,
++            onPressed: () => Navigator.pop(ctx, name),
++            child: const Text('Save')),
++      ],
++    ),
++  );
++  final clean = result?.trim() ?? '';
++  return clean.isEmpty || clean.toLowerCase() == 'all' ? null : clean;
++}
++
++/// iOS action sheet. Returns the tapped option, or null on cancel.
++Future<String?> pickAction(
++  BuildContext context,
++  String title,
++  List<String> options, {
++  String? destructive,
++}) {
++  return showCupertinoModalPopup<String>(
++    context: context,
++    builder: (ctx) => CupertinoActionSheet(
++      title: Text(title),
++      actions: [
++        for (final o in options)
++          CupertinoActionSheetAction(
++            isDestructiveAction: o == destructive,
++            onPressed: () => Navigator.pop(ctx, o),
++            child: Text(o,
++                style: o == destructive ? null : const TextStyle(color: _accent)),
++          ),
++      ],
++      cancelButton: CupertinoActionSheetAction(
++        onPressed: () => Navigator.pop(ctx),
++        child: const Text('Cancel', style: TextStyle(color: _accent)),
++      ),
++    ),
++  );
++}
+diff --git a/web/index.html b/web/index.html
+index 4faaad7..1e08f71 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -25,6 +25,7 @@
+ 
+   <!-- iOS meta tags & icons -->
+   <meta name="mobile-web-app-capable" content="yes">
++  <meta name="apple-mobile-web-app-capable" content="yes">
+   <meta name="apple-mobile-web-app-status-bar-style" content="default">
+   <meta name="apple-mobile-web-app-title" content="Kadukuvara">
+   <link rel="apple-touch-icon" href="icons/Icon-192.png">
+@@ -38,7 +39,7 @@
+     html, body {
+       height: 100%;
+       margin: 0;
+-      background-color: #FDF6EC;
++      background-color: #F5EFE6;
+     }
+   </style>
+ </head>

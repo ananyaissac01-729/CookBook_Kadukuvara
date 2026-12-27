@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/folders.dart';
 
 class Ingredient {
   String qty;
@@ -72,16 +73,15 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
   Future<void> _refreshExistingCategories() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString('recipes_v1');
-    if (raw == null) return;
-    final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+    final list =
+        (jsonDecode(raw ?? '[]') as List).cast<Map<String, dynamic>>();
     final s = <String>{};
     for (final r in list) {
       final c = (r['category'] as String?) ?? '';
       if (c.isNotEmpty) s.add(c);
     }
-    if (mounted) {
-      setState(() => _existingCategories = s.toList()..sort());
-    }
+    final folders = await syncFolders(s);
+    if (mounted) setState(() => _existingCategories = folders);
   }
 
   /// Saves edits back to SharedPreferences. Looks up by storage title.
@@ -210,7 +210,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                         borderRadius: BorderRadius.circular(2))),
               ),
               const SizedBox(height: 20),
-              const Text('Choose Category',
+              const Text('Choose folder',
                   style: TextStyle(
                       fontSize: 20,
                       fontFamily: 'Georgia',
@@ -218,7 +218,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                       color: Color(0xFF1C1008))),
               const SizedBox(height: 16),
               if (_existingCategories.isNotEmpty) ...[
-                const Text('YOUR CATEGORIES',
+                const Text('Your folders',
                     style: TextStyle(
                         fontSize: 11,
                         letterSpacing: 1.5,
@@ -245,7 +245,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                 ),
                 const SizedBox(height: 18),
               ],
-              const Text('OR TYPE A NEW ONE',
+              const Text('Or type a new one',
                   style: TextStyle(
                       fontSize: 11,
                       letterSpacing: 1.5,
@@ -282,7 +282,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                     SnackBar(
                       content: Text(
                           _category.isEmpty
-                              ? 'Category cleared'
+                              ? 'Removed from folder'
                               : 'Saved to "$_category"',
                           style: const TextStyle(fontFamily: 'Georgia')),
                       backgroundColor: const Color(0xFF4A7C59),
@@ -299,7 +299,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                       color: const Color(0xFFC0503A),
                       borderRadius: BorderRadius.circular(16)),
                   alignment: Alignment.center,
-                  child: const Text('Save Category',
+                  child: const Text('Save folder',
                       style: TextStyle(
                           color: Colors.white,
                           fontSize: 15,
@@ -445,7 +445,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                     ? const Color(0xFFC0503A)
                     : const Color(0xFF9E8E7A)),
             const SizedBox(width: 8),
-            Text(hasCat ? _category : 'Add to category',
+            Text(hasCat ? _category : 'Add to folder',
                 style: TextStyle(
                     fontSize: 13,
                     fontFamily: 'Georgia',
